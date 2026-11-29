@@ -2,7 +2,8 @@
 
 The app posts its device token to /api/push/native; tokens live in data/push_devices.json. Each push is an HTTP/2
 request authenticated with an ES256 JWT from secrets/apns_key.p8, its key id (vault) and ALFRED_APNS_TEAM_ID.
-Sandbox host for Xcode builds. A 410 or BadDeviceToken drops the device.
+Sandbox host for Xcode builds. A 410 or BadDeviceToken drops the device. A refused provider token is signed afresh and
+the push retried once, rather than reused until it ages out.
 """
 
 import asyncio
@@ -32,6 +33,7 @@ MAX_PAYLOAD = 4096  # bytes, APNs alert limit
 _TOKEN = re.compile(r"^[0-9a-f]{64,200}$")
 _TOPIC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$")  # bundle id
 GONE = {"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"}
+REFUSED = {"ExpiredProviderToken", "InvalidProviderToken"}  # 403: the provider JWT, not the device
 NOT_SET_UP = ("APNs isn't set up on this computer: put the APNs auth key in secrets/apns_key.p8, enter its key ID in "
               "the control panel (Settings → Logins and keys) and set ALFRED_APNS_TEAM_ID in .env, then restart Alfred.")
 
@@ -128,6 +130,13 @@ def provider_token(now: float | None = None) -> str:
     return token
 
 
+def forget_token(token: str) -> None:
+    """Drop the cached provider JWT if it's `token` (one APNs refused), so the next one is signed afresh."""
+    global _jwt
+    if _jwt and _jwt[1] == token:
+        _jwt = None
+
+
 # ── Sending ─────────────────────────────────────────────────────
 
 
@@ -151,11 +160,12 @@ def _client() -> httpx.AsyncClient:
 
 
 async def _send(client, dev: dict, data: bytes, jwt: str, tag: str) -> str:
-    """"ok", "gone" (token no longer valid) or "failed"."""
+    """"ok", "gone" (token no longer valid), "refused" (APNs refused the provider JWT) or "failed"."""
     headers = {"authorization": f"bearer {jwt}", "apns-topic": dev["topic"], "apns-push-type": "alert",
                "apns-priority": "10", "apns-expiration": str(int(time.time()) + TTL)}
     if tag:
         headers["apns-collapse-id"] = tag[:64]  # newer push with the same tag replaces the old
+    result = "failed"
     try:
         r = await client.post(f"{HOSTS[dev['environment']]}/3/device/{dev['token']}", content=data, headers=headers)
     except Exception as e:
@@ -171,9 +181,11 @@ async def _send(client, dev: dict, data: bytes, jwt: str, tag: str) -> str:
         if r.status_code == 410 or reason in GONE:
             return "gone"
         detail = f"HTTP {r.status_code} {reason}".strip()
+        if r.status_code == 403 and reason in REFUSED:
+            result = "refused"
     # never log the device token
     log.warning("APNs push to %s (%s) failed: %s", dev.get("device") or "a device", dev["environment"], detail)
-    return "failed"
+    return result
 
 
 async def send(title: str, body: str, url: str = "/", tag: str = "", devices: Devices | None = None,
@@ -195,6 +207,17 @@ async def send(title: str, body: str, url: str = "/", tag: str = "", devices: De
     async with client:
         data = payload(title, body, url, tag, subtitle, category, data)
         results = await asyncio.gather(*(_send(client, d, data, jwt, tag) for d in targets))
+        if refused := [i for i, r in enumerate(results) if r == "refused"]:
+            # Cached, the refused JWT would fail every push until JWT_LIFETIME is up: sign a fresh one and retry
+            # once. Only once: APNs also refuses JWTs refreshed more often than every 20 minutes.
+            forget_token(jwt)
+            jwt = await asyncio.to_thread(provider_token)
+            retried = await asyncio.gather(*(_send(client, targets[i], data, jwt, tag) for i in refused))
+            for i, r in zip(refused, retried):
+                results[i] = r
+            if "refused" in retried:
+                log.warning("APNs refused a freshly signed provider token too: check the APNs key ID (Settings → "
+                            "Logins and keys), ALFRED_APNS_TEAM_ID, secrets/apns_key.p8 and this computer's clock")
     if gone := {d["token"] for d, r in zip(targets, results) if r == "gone"}:
         store.remove(gone)
         log.info("dropped %d app device%s APNs no longer knows", len(gone), "" if len(gone) == 1 else "s")

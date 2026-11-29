@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import stat
+import time
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -154,6 +155,47 @@ def test_stale_tokens_are_dropped_and_others_kept(key, phones, monkeypatch):
     monkeypatch.setattr(apns, "_client", lambda: FakeAPNs({OTHER: Reply(400, {"reason": "BadDeviceToken"})}))
     send(phones, "Mail", "Another.")
     assert phones.all() == []
+
+
+class RefusingAPNs(FakeAPNs):
+    """Refuses the first `refusals` provider JWTs it sees (403 `reason`), then accepts."""
+
+    def __init__(self, refusals: int, reason: str = "ExpiredProviderToken") -> None:
+        super().__init__()
+        self.refusals, self.reason, self.refused = refusals, reason, []
+
+    async def post(self, url, content, headers):
+        await super().post(url, content, headers)
+        jwt = headers["authorization"]
+        if jwt in self.refused or len(self.refused) < self.refusals:
+            self.refused += [jwt] if jwt not in self.refused else []
+            return Reply(403, {"reason": self.reason})
+        return Reply(200)
+
+
+@pytest.mark.parametrize("reason", sorted(apns.REFUSED))
+def test_a_refused_provider_token_is_signed_afresh_and_the_push_retried(key, phones, monkeypatch, reason):
+    """Cached, a refused JWT failed every push for the rest of its 50 minutes (GitHub issue #1)."""
+    service = RefusingAPNs(1, reason)
+    monkeypatch.setattr(apns, "_client", lambda: service)
+    stale = apns.provider_token(now=time.time() - 40 * 60)  # signed while the clock was off, say
+    assert send(phones, "Mail", "New email from Alice.") == 2
+    first, *retries = [c["headers"]["authorization"] for c in service.calls]
+    assert first == f"bearer {stale}" and len(retries) == 3  # both phones tried with it; both retried once
+    assert len(set(retries) - {first}) == 1  # with one fresh JWT, now the cached one
+    assert apns.provider_token() != stale and f"bearer {apns.provider_token()}" in retries
+    assert len(phones.all()) == 2
+
+
+def test_a_fresh_token_refused_too_is_not_signed_again(key, phones, monkeypatch, caplog):
+    """APNs also refuses JWTs refreshed more often than every 20 minutes: one fresh try per push, then a hint."""
+    service = RefusingAPNs(refusals=99, reason="InvalidProviderToken")
+    monkeypatch.setattr(apns, "_client", lambda: service)
+    with caplog.at_level(logging.INFO, logger="alfred.notify.apns"):
+        assert send(phones, "Mail", "New email from Alice.") == 0
+    assert len(service.calls) == 4 and len(service.refused) == 2
+    assert "check the APNs key ID" in caplog.text and TOKEN not in caplog.text
+    assert len(phones.all()) == 2  # the devices are fine; the key isn't
 
 
 def test_failures_keep_the_device_and_log_no_token(key, phones, monkeypatch, caplog):
