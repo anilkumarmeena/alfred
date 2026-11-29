@@ -12,12 +12,21 @@ from alfred import config, setup_local
 from alfred.config import HOME_DIR, ROOT
 
 GUI = f"gui/{os.getuid()}"
+REAL_TAILSCALE_IPS = setup_local.tailscale_ips  # the fixture below stands in for it
+
+
+TAILNET = ["100.64.0.7", "fd7a:115c:a1e0::7"]
+KEYS = {setup_local.credentials.LIVEKIT_KEY: "alfredab12", setup_local.credentials.LIVEKIT_SECRET: "s3cret"}
 
 
 @pytest.fixture(autouse=True)
-def default_prefix(monkeypatch):
+def default_prefix(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "SERVICE_PREFIX", "com.alfred")  # regardless of this computer's .env
     monkeypatch.setattr(setup_local, "MANAGER", "launchd")  # launchd tests run anywhere; systemd ones opt in
+    # Starting services rewrites livekit.yaml: a scratch one, never this checkout's secrets/
+    monkeypatch.setattr(setup_local, "LIVEKIT_CONFIG", tmp_path / "livekit.yaml")
+    monkeypatch.setattr(setup_local, "tailscale_ips", lambda: TAILNET)
+    monkeypatch.setattr(setup_local.credentials, "get", lambda c: KEYS.get(c, ""))
 
 
 @pytest.mark.parametrize("name", setup_local.SERVICES)
@@ -73,6 +82,48 @@ def test_without_node_the_tasks_path_just_skips_it(monkeypatch):
     monkeypatch.setattr(setup_local.shutil, "which", lambda cmd: None)
     path = plistlib.loads(setup_local.service_plist(setup_local.SERVICES[-1]).encode())["EnvironmentVariables"]["PATH"]
     assert "/usr/local/go/bin:/usr/local/bin:" in path and "::" not in path
+
+
+# ── LiveKit config ─────────────────────────────────────────────
+
+
+def test_media_stays_on_addresses_that_dont_change():
+    """LiveKit binds media once, at start: a Wi-Fi or ISP IPv6 address that changed later left the agent unable to
+    join. Only Tailscale's addresses and loopback are allowed, and no node_ip folds every socket into one address."""
+    assert setup_local.write_livekit_config() == "100.64.0.7"
+    text = setup_local.LIVEKIT_CONFIG.read_text()
+    assert "    includes:\n    - 100.64.0.7/32\n    - fd7a:115c:a1e0::7/128\n    - 127.0.0.1/32\n" in text
+    assert "  enable_loopback_candidate: true\n" in text and "node_ip" not in text
+    assert "  alfredab12: s3cret\n" in text and oct(setup_local.LIVEKIT_CONFIG.stat().st_mode & 0o777) == "0o600"
+
+
+def test_without_tailscale_media_is_not_filtered_but_loopback_is_still_there(monkeypatch):
+    monkeypatch.setattr(setup_local, "tailscale_ips", list)
+    assert setup_local.write_livekit_config() == ""
+    text = setup_local.LIVEKIT_CONFIG.read_text()
+    assert "ips:" not in text and "node_ip" not in text and "enable_loopback_candidate: true" in text
+
+
+def test_tailscale_ips_put_ipv4_first(monkeypatch):
+    monkeypatch.setattr(setup_local, "TAILSCALE_CLIS", ["/bin/sh"])
+    out = "fd7a:115c:a1e0::7\n100.64.0.7\n"
+    monkeypatch.setattr(setup_local.subprocess, "run",
+                        lambda cmd, **kw: setup_local.subprocess.CompletedProcess(cmd, 0, stdout=out))
+    assert REAL_TAILSCALE_IPS() == ["100.64.0.7", "fd7a:115c:a1e0::7"]
+
+
+def test_starting_services_rewrites_an_old_livekit_config(agents):
+    setup_local.LIVEKIT_CONFIG.write_text("rtc:\n  node_ip: 100.64.0.7\n")
+    setup_local.start_services()
+    text = setup_local.LIVEKIT_CONFIG.read_text()
+    assert "node_ip" not in text and "- 127.0.0.1/32" in text
+
+
+def test_starting_services_leaves_livekit_config_alone_without_keys(agents, monkeypatch):
+    monkeypatch.setattr(setup_local.credentials, "get", lambda c: "")  # the vault won't open
+    setup_local.LIVEKIT_CONFIG.write_text("as it was")
+    setup_local.start_services()
+    assert setup_local.LIVEKIT_CONFIG.read_text() == "as it was"
 
 
 # ── Moving to new labels ───────────────────────────────────────
