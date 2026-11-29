@@ -339,7 +339,7 @@ make tailscale-serve   # tailscale serve --bg 8787, and /rtc → 127.0.0.1:7880
 **5. Optional** — a shortcut that opens that URL: an Apple Shortcut on the Action Button, or a home-screen shortcut on Android.
 
 > [!WARNING]
-> **No audio on the phone?** Make sure you reran `make setup` after installing Tailscale. Audio uses **UDP port 7882**: if macOS asks whether `livekit-server` may accept incoming connections, **allow it**; on Linux, open that port if a firewall such as ufw is on.
+> **No audio on the phone?** Make sure you ran `make services-restart` (or `make setup`) after installing Tailscale: LiveKit's media is held to the Tailscale addresses and loopback, picked up when the services start. Audio uses **UDP port 7882**: if macOS asks whether `livekit-server` may accept incoming connections, **allow it**; on Linux, open that port if a firewall such as ufw is on.
 
 Notifications, earphones and the native app on iOS and Android: **[📱 Mobile](mobile.md)**.
 

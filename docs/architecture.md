@@ -86,7 +86,7 @@ flowchart TB
 
 | | Service | Entry point | Listens on | Role |
 |:-:|---|---|---|---|
-| 📡 | **LiveKit server**<br>`com.alfred.livekit` | `livekit-server` (Homebrew on macOS, else `~/.local/bin`), config `secrets/livekit.yaml` | 7880/tcp (127.0.0.1), 7881/tcp, 7882/udp | WebRTC media, clients ↔ agent |
+| 📡 | **LiveKit server**<br>`com.alfred.livekit` | `livekit-server` (Homebrew on macOS, else `~/.local/bin`), config `secrets/livekit.yaml` | 7880/tcp (127.0.0.1), 7881/tcp, 7882/udp (Tailscale and loopback only) | WebRTC media, clients ↔ agent |
 | 🎙️ | **Voice agent**<br>`com.alfred.agent` | `alfred/apps/agent.py` | 8081/tcp (worker health) | LiveKit Agents worker |
 | 🌐 | **Web server**<br>`com.alfred.web` | `alfred/server.py` | 8787/tcp (127.0.0.1) | Web app, passcode → LiveKit token, panel, push, photos |
 | ⚙️ | **Task runner**<br>`com.alfred.tasks` | `alfred/tasks/runner.py` | `data/runner.sock` (mode 600) | Tasks, approvals, notices, scheduler, learning review |

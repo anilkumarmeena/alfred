@@ -25,7 +25,7 @@ def key(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "GOOGLE_CLIENT_SECRET", "")
     monkeypatch.setattr(config, "SECRETS_DIR", tmp_path)
     monkeypatch.setattr(setup_local, "LIVEKIT_CONFIG", tmp_path / "livekit.yaml")
-    monkeypatch.setattr(setup_local, "tailscale_ip", lambda: "")
+    monkeypatch.setattr(setup_local, "tailscale_ips", lambda: [])
     for var in credentials.VARS:
         monkeypatch.delenv(var, raising=False)
     for name in vault.names():
